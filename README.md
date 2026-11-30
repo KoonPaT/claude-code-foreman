@@ -25,7 +25,8 @@ It ships:
 
 - Node ≥ 23.6. The server is plain `.ts` run by Node's built-in type
   stripping, with no npm dependencies and no build step.
-- `opencode` on PATH, already working with your models.
+- `opencode` 2.x on PATH, already working with your models. The plugin uses
+  opencode's background service and the v2 API.
 - git (for worktree tasks).
 
 ## Install
@@ -39,10 +40,12 @@ Restart Claude Code. `/mcp` should then list `opencode-foreman`.
 
 ## How it works
 
-- **The opencode server.** The MCP talks to an `opencode serve` at
-  `FOREMAN_OPENCODE_URL` (default `http://127.0.0.1:4096`). If nothing
-  answers there, it starts one **detached** and leaves it running. Workers
-  survive Claude restarts, and several Claude windows share one server.
+- **The opencode server.** The MCP uses opencode's background service
+  (`opencode service start` / `status`) and the password in
+  `~/.config/opencode/service.json`. Workers survive Claude restarts, and
+  several Claude windows share one server. Set `FOREMAN_OPENCODE_URL` (and
+  `FOREMAN_OPENCODE_PASSWORD` when that server needs auth) to point at
+  another server.
 - **Tasks.** Each task is one opencode session, and the task id is the
   session id. Sessions are tagged (`[foreman] ` title prefix plus metadata),
   so `list_tasks` still works after a restart.
@@ -86,7 +89,7 @@ set your favorites in `~/.claude/settings.json`:
 
 Every `start_task` returns a `web:` URL and a `watch:` command for the new
 session. Open the `web:` URL in a browser to watch the worker live, or run
-the `watch:` command (`opencode attach <url> --session <id>`) to attach.
+the `watch:` command (`opencode <repo> --session <id>`) to attach.
 `list_tasks` gives a quick summary of running and finished tasks.
 
 ## Tests

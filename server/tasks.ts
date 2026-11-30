@@ -9,45 +9,83 @@ const PREAMBLE =
   "You are a worker dispatched by a foreman (another AI) who cannot see your screen. Work autonomously to finish the task. If you are blocked by something genuinely unclear, stop and end your reply with a single line starting with `QUESTION:` followed by your question. If a command or tool is denied, do not retry it; mention it in your final reply. When you finish, reply with a concise summary: what you changed, files touched, how you verified it, and anything left undone. When working in a git worktree, commit your work before replying.";
 
 const bashDeny = ["*git*push*", "*npm*publish*", "*sudo *", "*rm -rf /*", "*rm -rf ~*", "*rm -rf ..*", "*Remove-Item*-Recurse*"];
-const PERMISSION = [
-  { permission: "*", pattern: "*", action: "allow" },
-  { permission: "question", pattern: "*", action: "deny" },
-  { permission: "external_directory", pattern: "*", action: "deny" },
-  ...bashDeny.map((pattern) => ({ permission: "bash", pattern, action: "deny" })),
-];
 
-type Session = { id: string; directory: string; title: string; metadata?: Record<string, any> };
+export type PermissionRule = { action: string; resource: string; effect: "allow" | "deny" };
+
+export function permissions(readonly = false): PermissionRule[] {
+  const rules: PermissionRule[] = [
+    { action: "*", resource: "*", effect: "allow" },
+    { action: "question", resource: "*", effect: "deny" },
+    { action: "external_directory", resource: "*", effect: "deny" },
+    ...bashDeny.map((resource) => ({ action: "shell", resource, effect: "deny" as const })),
+  ];
+  if (readonly) rules.push({ action: "edit", resource: "*", effect: "deny" });
+  return rules;
+}
+
+export type SessionInfo = {
+  id: string;
+  title: string;
+  metadata?: Record<string, any>;
+  location: { directory: string };
+  time: { created: number };
+};
+
+const getSession = async (id: string): Promise<SessionInfo> =>
+  (await api<{ data: SessionInfo }>("GET", `/api/session/${id}`)).data;
+
+const createSession = async (body: Record<string, unknown>): Promise<SessionInfo> =>
+  (await api<{ data: SessionInfo }>("POST", "/api/session", { body })).data;
+
+const activeIds = async (): Promise<Set<string>> =>
+  new Set(Object.keys((await api<{ data: Record<string, { type: string }> }>("GET", "/api/session/active")).data));
+
+const messagesOf = async (id: string): Promise<Message[]> => {
+  const r = await api<{ data: Message[] }>("GET", `/api/session/${id}/message?limit=100&order=desc`);
+  return r.data.reverse();
+};
+
+const deleteSession = async (id: string): Promise<void> => {
+  try {
+    await api<void>("DELETE", `/api/session/${id}`);
+  } catch (e: any) {
+    if (!/→ 404:/.test(String(e?.message))) throw e;
+  }
+};
+
+const modelBody = (model?: string) => {
+  if (!model) return undefined;
+  const { providerID, modelID } = parseModel(model);
+  return { providerID, id: modelID };
+};
 
 export async function statusOf(id: string): Promise<StatusResult & { directory: string }> {
-  const { directory } = await api<Session>("GET", `/session/${id}`);
-  const map = await api<Record<string, { type: string }>>("GET", "/session/status", { directory });
-  const messages = await api<Message[]>("GET", `/session/${id}/message`, { directory });
-  const t = map[id]?.type;
-  return { ...deriveStatus(t === "busy" || t === "retry", messages), directory };
+  const s = await getSession(id);
+  const active = await activeIds();
+  const messages = await messagesOf(id);
+  return { ...deriveStatus(active.has(id), messages), directory: s.location.directory };
 }
 
 const fmt = (id: string, s: StatusResult) =>
   [`${id}: ${s.status}`, s.question && `question: ${s.question}`, s.message].filter(Boolean).join("\n");
 
 export async function listModels(): Promise<string> {
-  const r = await api<{ providers: { id: string; models: Record<string, unknown> }[]; default: Record<string, string> }>(
-    "GET",
-    "/config/providers",
-  );
-  const all = r.providers
-    .flatMap((p) => Object.keys(p.models).map((m) => `${p.id}/${m}${r.default[p.id] === m ? " (default)" : ""}`))
+  const [models, def] = await Promise.all([
+    api<{ data: { providerID: string; modelID: string }[] }>("GET", "/api/model"),
+    api<{ data: { providerID: string; modelID: string } }>("GET", "/api/model/default"),
+  ]);
+  const all = models.data
+    .map(
+      (m) =>
+        `${m.providerID}/${m.modelID}${
+          def.data.providerID === m.providerID && def.data.modelID === m.modelID ? " (default)" : ""
+        }`,
+    )
     .join("\n");
   // FOREMAN_MODELS: comma-separated provider/model ids the user picks from most often
   const fav = (process.env.FOREMAN_MODELS ?? "").split(",").map((m) => m.trim()).filter(Boolean);
   return fav.length ? `favorites:\n${fav.join("\n")}\n\nall:\n${all}` : all;
 }
-
-const promptBody = (text: string, model?: string, agent?: string) => ({
-  parts: [{ type: "text", text }],
-  system: PREAMBLE,
-  ...(model ? { model: parseModel(model) } : {}),
-  ...(agent ? { agent } : {}),
-});
 
 export async function startTask(a: {
   prompt: string;
@@ -64,17 +102,18 @@ export async function startTask(a: {
   const wt = a.worktree ? createWorktree(a.directory ?? process.cwd(), title) : undefined;
   try {
     const directory = wt?.worktree ?? a.directory ?? process.cwd();
-    // ponytail: readonly only denies the `edit` tool; bash can still write files. Upgrade path: also
-    // deny bash write patterns (e.g. "*> *", "*writeFile*") for a fully read-only worker.
-    const permission = a.readonly ? [...PERMISSION, { permission: "edit", pattern: "*", action: "deny" }] : PERMISSION;
-    const s = await api<Session>("POST", "/session", {
-      directory,
-      body: { title: PREFIX + title, metadata: { foreman: true, ...wt }, permission },
+    const s = await createSession({
+      title: PREFIX + title,
+      location: { directory },
+      metadata: { foreman: true, ...wt },
+      permissions: permissions(a.readonly),
+      ...(a.model ? { model: modelBody(a.model) } : {}),
+      ...(a.agent ? { agent: a.agent } : {}),
     });
-    await api<void>("POST", `/session/${s.id}/prompt_async`, { directory, body: promptBody(a.prompt, a.model, a.agent) });
+    await api<void>("POST", `/api/session/${s.id}/prompt`, { body: { text: `${PREAMBLE}\n\n${a.prompt}` } });
     const out = [`task_id: ${s.id}`];
     if (wt) out.push(`branch: ${wt.branch}`, `base: ${wt.base}`, `worktree: ${wt.worktree}`);
-    out.push(`watch: opencode attach ${baseUrl()} --session ${s.id}`, `web: ${baseUrl()}`);
+    out.push(`watch: opencode ${directory} --session ${s.id}`, `web: ${baseUrl()}`);
     return out.join("\n");
   } catch (e) {
     if (wt) try { discardWorktree(wt) } catch {}
@@ -100,8 +139,8 @@ export async function waitTask(a: { task_ids: string[]; timeout_sec?: number }):
 
 export async function sendMessage(a: { task_id: string; message: string; model?: string }): Promise<string> {
   if (a.model) parseModel(a.model);
-  const { directory } = await api<Session>("GET", `/session/${a.task_id}`);
-  await api<void>("POST", `/session/${a.task_id}/prompt_async`, { directory, body: promptBody(a.message, a.model) });
+  await getSession(a.task_id);
+  await api<void>("POST", `/api/session/${a.task_id}/prompt`, { body: { text: a.message } });
   return `sent to ${a.task_id}`;
 }
 
@@ -109,50 +148,55 @@ const norm = (p: string) => resolve(p).toLowerCase();
 
 export async function listTasks(a: { all?: boolean }): Promise<string> {
   const cwd = norm(process.cwd());
-  const sessions = (await api<Session[]>("GET", "/experimental/session?limit=100")).filter(
-    (s) => s.metadata?.foreman === true && (a.all || norm(s.directory) === cwd || (s.metadata.repo && norm(s.metadata.repo) === cwd)),
+  const sessions = (await api<{ data: SessionInfo[] }>("GET", "/api/session?limit=100")).data.filter(
+    (s) =>
+      s.metadata?.foreman === true &&
+      (a.all || norm(s.location?.directory ?? "") === cwd || (s.metadata.repo && norm(s.metadata.repo) === cwd)),
   );
   const rows = await Promise.all(
     sessions.map(async (s) => {
       const st = await statusOf(s.id).catch(() => ({ status: "error" }));
-      return `${s.id}  ${st.status}  ${s.title}  ${s.directory}${s.metadata?.branch ? `  ${s.metadata.branch}` : ""}`;
+      return `${s.id}  ${st.status}  ${s.title}  ${s.location?.directory ?? ""}${s.metadata?.branch ? `  ${s.metadata.branch}` : ""}`;
     }),
   );
   return rows.join("\n") || "no tasks";
 }
 
 export async function cancelTask(a: { task_id: string }): Promise<string> {
-  const { directory } = await api<Session>("GET", `/session/${a.task_id}`);
-  await api<void>("POST", `/session/${a.task_id}/abort`, { directory });
+  await getSession(a.task_id);
+  await api<void>("POST", `/api/session/${a.task_id}/interrupt`);
   return `cancelled ${a.task_id}`;
 }
 
 export async function taskDetails(a: { task_id: string }): Promise<string> {
-  const { directory } = await api<Session>("GET", `/session/${a.task_id}`);
-  const msgs = await api<{ info: { role: string }; parts: any[] }[]>("GET", `/session/${a.task_id}/message`, { directory });
-  const out = msgs.map((m) => {
-    const lines = m.parts.flatMap((p) =>
-      p.type === "text" && p.text
-        ? [p.text]
-        : p.type === "tool"
-          ? [`tool: ${p.tool} ${p.state?.status}${p.state?.error ? " " + p.state.error : ""}`]
-          : [],
-    );
-    return `[${m.info.role}]\n${lines.join("\n")}`;
+  const msgs = await messagesOf(a.task_id);
+  const out = msgs.flatMap((m) => {
+    if (m.type === "user") return [`[user]\n${m.text ?? ""}`];
+    if (m.type !== "assistant") return [];
+    const lines = (m.content ?? []).flatMap((p) => {
+      if (p.type === "text" && p.text) return [p.text];
+      if (p.type !== "tool") return [];
+      const err = p.state?.error;
+      const errText =
+        err === undefined || err === null || err === ""
+          ? ""
+          : typeof err === "string"
+            ? err
+            : ((err as { message?: string }).message ?? JSON.stringify(err));
+      return [`tool: ${p.name} ${p.state?.status}${errText ? " " + errText : ""}`];
+    });
+    return [`[assistant]\n${lines.join("\n")}`];
   });
-  const diff = await api<{ file: string }[]>("GET", `/session/${a.task_id}/diff`, { directory }).catch(() => []);
-  out.push(`files changed:\n${diff.map((d) => d.file).join("\n") || "(none)"}`);
+  const diff = await api<{ data: { file: string }[] }>("GET", `/api/session/${a.task_id}/diff`).catch(() => ({ data: [] }));
+  out.push(`files changed:\n${diff.data.map((d) => d.file).join("\n") || "(none)"}`);
   return out.join("\n\n").slice(0, 20000);
 }
 
 export async function finishTask(a: { task_id: string; action: "merge" | "discard" }): Promise<string> {
-  const { metadata } = await api<Session>("GET", `/session/${a.task_id}`);
+  const { metadata } = await getSession(a.task_id);
   if (!metadata?.worktree) throw new Error("task has no worktree");
   if ((await statusOf(a.task_id)).status === "running") throw new Error("task is still running");
   const info = metadata as WorktreeInfo;
-  try {
-    await api<void>("POST", "/instance/dispose", { directory: info.worktree });
-  } catch {}
   if (a.action === "merge") return mergeWorktree(info);
   if (a.action === "discard") return discardWorktree(info);
   throw new Error(`action must be merge or discard`);

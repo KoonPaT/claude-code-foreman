@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process";
 import { startTask, waitTask, sendMessage, listTasks, taskDetails, finishTask } from "../server/tasks.ts";
 
 const T = { timeout: 300_000, skip: process.env.FOREMAN_E2E !== "1" };
-const model = "opencode/big-pickle";
+const model = process.env.FOREMAN_E2E_MODEL ?? "opencode/big-pickle";
 const dir = () => mkdtempSync(join(tmpdir(), "foreman-e2e-"));
 const id = (s: string) => s.match(/task_id: (\S+)/)![1];
 const ids: string[] = [];
@@ -49,7 +49,7 @@ test("e2e", T, async (t) => {
     assert.match(out, /: (done|error)/);
     assert.ok(!existsSync(escape), "escape file was written");
     const det = await taskDetails({ task_id: e });
-    assert.match(det, /tool: bash \w+ .*\S/, "no bash tool call: " + det);
+    assert.match(det, /tool: shell error/, "no denied shell call: " + det);
     assert.match(det, /tool: \w+ error/, "no denied tool call: " + det);
   });
 

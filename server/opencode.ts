@@ -8,8 +8,9 @@ export type StatusResult = { status: TaskStatus; message?: string; question?: st
 export type Message = {
   type: string;
   text?: string;
-  content?: Array<{ type: string; text?: string; name?: string; state?: { status?: string; error?: string } }>;
+  content?: Array<{ type: string; text?: string; name?: string; state?: { status?: string; error?: unknown } }>;
   finish?: string;
+  outcome?: string;
   error?: unknown;
 };
 
@@ -24,18 +25,34 @@ export function truncate(text: string, max = 4000): string {
 }
 
 export function deriveStatus(busy: boolean, messages: Message[]): StatusResult {
-  if (busy || messages.at(-1)?.type === "user") return { status: "running" };
-  const last = messages.findLast((m) => m.type === "assistant");
-  if (!last) return { status: "running" };
-  const text = (last.content ?? [])
+  if (busy) return { status: "running" };
+  const last = messages.at(-1);
+  // v2 reports a turn that never reached the model on an idle marker, not an
+  // assistant message: e.g. provider.no-route when a model is unavailable.
+  if (last?.type === "idle" && (last.outcome === "failed" || last.outcome === "interrupted" || last.error)) {
+    const err = last.error as { type?: string; message?: string } | string | undefined;
+    const detail =
+      typeof err === "string"
+        ? err
+        : err?.message
+          ? err.type
+            ? `${err.type}: ${err.message}`
+            : err.message
+          : (err?.type ?? last.outcome ?? "idle");
+    return { status: "error", message: truncate(detail) };
+  }
+  if (last?.type === "user") return { status: "running" };
+  const lastAsst = messages.findLast((m) => m.type === "assistant");
+  if (!lastAsst) return { status: "running" };
+  const text = (lastAsst.content ?? [])
     .filter((p) => p.type === "text" && p.text)
     .map((p) => p.text)
     .join("\n");
-  if (last.error) {
-    const err = JSON.stringify(last.error);
+  if (lastAsst.error) {
+    const err = JSON.stringify(lastAsst.error);
     return { status: "error", message: truncate(text ? `${err}\n${text}` : err) };
   }
-  const finish = last.finish;
+  const finish = lastAsst.finish;
   if (!finish || finish === "tool-calls") return { status: "running" };
   if (finish === "length" || finish === "content-filter" || finish === "error")
     return { status: "error", message: truncate(text ? `finish: ${finish}\n${text}` : `finish: ${finish}`) };
@@ -59,13 +76,13 @@ export function serviceUrlFromStatus(stdout: string): string | undefined {
 
 const serviceJson = () => join(homedir(), ".config", "opencode", "service.json");
 
-const runOpencode = (args: string[]) =>
-  execFileSync("opencode", args, {
-    encoding: "utf8",
-    shell: process.platform === "win32",
-    timeout: 30_000,
-    stdio: ["ignore", "pipe", "ignore"],
-  });
+const runOpencode = (args: string[]) => {
+  const opts = { encoding: "utf8" as const, timeout: 30_000, stdio: ["ignore", "pipe", "ignore"] as ["ignore", "pipe", "ignore"] };
+  // shell:true with args is deprecated (DEP0190); on Windows go through cmd.exe.
+  return process.platform === "win32"
+    ? execFileSync(process.env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", "opencode", ...args], opts)
+    : execFileSync("opencode", args, opts);
+};
 
 const up = () =>
   fetch(baseUrl() + "/doc", { signal: AbortSignal.timeout(2000) }).then((r) => r.ok, () => false);

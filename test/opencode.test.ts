@@ -71,6 +71,22 @@ test("deriveStatus: content-filter finish is an error", () => {
   });
 });
 
+test("deriveStatus: an idle message carries provider errors", () => {
+  const idle: Message = {
+    type: "idle",
+    outcome: "failed",
+    error: { type: "provider.no-route", message: "Model unavailable: opencode/big-pickle" },
+  };
+  const r = deriveStatus(false, [user, idle]);
+  assert.equal(r.status, "error");
+  assert.match(r.message!, /Model unavailable/);
+});
+
+test("deriveStatus: idle succeeded falls through to the assistant text", () => {
+  const idle: Message = { type: "idle", outcome: "succeeded" };
+  assert.deepEqual(deriveStatus(false, [user, asst("stop", "done"), idle]), { status: "done", message: "done" });
+});
+
 test("serviceUrlFromStatus reads the only URL", () => {
   assert.equal(serviceUrlFromStatus("http://127.0.0.1:28894\n"), "http://127.0.0.1:28894");
   assert.equal(serviceUrlFromStatus("not running"), undefined);
