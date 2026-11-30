@@ -26,6 +26,28 @@ reply. Ask once per request, and use that model for every task in it. If
 the user named a separate model for review, use it for review tasks; if
 not, ask in the same question whether review should use the same model.
 
+## Session mode
+
+Before the first dispatch in a conversation, ask the user once — in the same
+`AskUserQuestion` as the model question — which mode to use:
+
+- **per-task** (default): every task gets its own opencode session. The
+  `task_id` changes per task; parallel tasks and per-task worktrees work as
+  usual.
+- **sticky**: one fixed session id per repo. The worker starts each task with
+  an empty transcript, but the id (and the `watch:` line) never changes, so a
+  monitor stays attached. Run one write task at a time and call `finish_task`
+  before dispatching the next task in the same slot. Reviews use their own
+  fixed id.
+
+Pass the choice as `reuse: false` (per-task) or `reuse: true` (sticky) on
+every `start_task` for the rest of the conversation. Do not ask again unless
+the user changes it. Treat "ใช้ ssid เดิม", "sticky", and "session เดิม" as
+sticky.
+
+In sticky mode, if `start_task` reports that the slot is still running or has
+an unfinished task, wait or call `finish_task`; do not work around it.
+
 ## The loop
 
 1. **Split.** Read the plan or request. List the tasks and mark which are

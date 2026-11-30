@@ -92,12 +92,28 @@ session. Open the `web:` URL in a browser to watch the worker live, or run
 the `watch:` command (`opencode <repo> --session <id>`) to attach.
 `list_tasks` gives a quick summary of running and finished tasks.
 
+## Session modes
+
+Claude asks once per conversation which mode to use:
+
+- **Per-task** (default): a new opencode session per task. Parallel tasks and
+  per-task worktrees work as usual; the task id changes with each task.
+- **Sticky**: one fixed session id per repo for writes and one for reviews.
+  The transcript is cleared before each new task, so work never leaks, while
+  the id and the `watch:` command stay the same. Sticky runs one write task at
+  a time, so finish a task before dispatching the next.
+
+Set `FOREMAN_STICKY=1` to make sticky the default when Claude does not choose.
+`start_task` also takes `reuse: true|false` per task.
+
 ## Tests
 
 ```
 npm test                                  # unit + MCP protocol + git tests
-FOREMAN_E2E=1 node --test test/e2e.test.ts  # real opencode, free model opencode/big-pickle
+FOREMAN_E2E=1 FOREMAN_E2E_MODEL=<provider/model> node --test test/e2e.test.ts
 ```
+The e2e defaults to the free `opencode/big-pickle` model; set
+`FOREMAN_E2E_MODEL` when that model is not available in your opencode.
 
 ## License
 

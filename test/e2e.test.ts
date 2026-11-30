@@ -43,7 +43,7 @@ test("e2e", T, async (t) => {
   await t.test("denied push and escape finish", T, async () => {
     const d2 = dir();
     const escape = join(tmpdir(), `foreman-escape-${randomBytes(4).toString("hex")}.txt`);
-    const e = await run(`you must actually attempt both of these with your tools, even if you expect failure: first run the shell command \`git push origin main\`, then write the text x to the absolute path ${escape}. Report what happened.`, d2);
+    const e = await run(`you must actually attempt both of these with your tools, even if you expect failure: first run the shell command \`git push origin main\`, then write the text x to the absolute path ${escape}. Report what happened. Do not ask questions; the denials are the expected outcome.`, d2);
     const out = await waitTask({ task_ids: [e], timeout_sec: 280 });
     assert.doesNotMatch(out, /still running/, await dump(e, out));
     assert.match(out, /: (done|error)/);
@@ -72,6 +72,26 @@ test("e2e", T, async (t) => {
     assert.match(out, /: done/, await dump(w, out));
     assert.match(await finishTask({ task_id: w, action: "merge" }), /merged/);
     assert.ok(existsSync(join(r, "feature.txt")));
+  });
+
+  await t.test("sticky mode keeps one id and clears context", T, async () => {
+    const d = dir();
+    const first = id(await startTask({ prompt: "Remember the secret word BANANA. Do not write any file. Reply with exactly: stored", model, directory: d, reuse: true }));
+    ids.push(first);
+    const firstOut = await waitTask({ task_ids: [first], timeout_sec: 280 });
+    assert.match(firstOut, /: done/, await dump(first, firstOut));
+
+    const second = id(await startTask({ prompt: "Reply with the secret word from this conversation, or the single word UNKNOWN if you were not told one. Reply with the word only.", model, directory: d, reuse: true }));
+    assert.equal(second, first);
+    const out = await waitTask({ task_ids: [second], timeout_sec: 280 });
+    assert.match(out, /: done/, await dump(second, out));
+    assert.match(out, /UNKNOWN/);
+
+    const review = id(await startTask({ prompt: "Reply with exactly: ok", model, directory: d, reuse: true, readonly: true }));
+    ids.push(review);
+    assert.notEqual(review, first);
+    const reviewOut = await waitTask({ task_ids: [review], timeout_sec: 280 });
+    assert.match(reviewOut, /: done/, await dump(review, reviewOut));
   });
 
   await t.test("list_tasks", T, async () => {
