@@ -1,6 +1,6 @@
 {
   "name": "opencode-foreman",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Claude as foreman, opencode as worker",
   "author": { "name": "Sutthipat Litthibanlue" },
   "mcpServers": {
