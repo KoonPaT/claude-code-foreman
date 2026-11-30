@@ -1,12 +1,20 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseModel, deriveStatus, truncate } from "../server/opencode.ts";
+import {
+  parseModel,
+  deriveStatus,
+  truncate,
+  serviceUrlFromStatus,
+  ensureServer,
+  __resetTransportForTests,
+} from "../server/opencode.ts";
 import type { Message } from "../server/opencode.ts";
 
-const user: Message = { info: { role: "user" }, parts: [{ type: "text", text: "go" }] };
+const user: Message = { type: "user", text: "go" };
 const asst = (finish: string | undefined, ...texts: string[]): Message => ({
-  info: { role: "assistant", finish },
-  parts: texts.map((text) => ({ type: "text", text })),
+  type: "assistant",
+  finish,
+  content: texts.map((text) => ({ type: "text", text })),
 });
 
 test("parseModel splits on first slash", () => {
@@ -27,7 +35,7 @@ test("deriveStatus done / needs_input", () => {
 });
 
 test("deriveStatus error", () => {
-  const m: Message = { info: { role: "assistant", error: { name: "ProviderAuthError" } }, parts: [] };
+  const m: Message = { type: "assistant", error: { name: "ProviderAuthError" }, content: [] };
   const r = deriveStatus(false, [user, m]);
   assert.equal(r.status, "error");
   assert.match(r.message!, /ProviderAuthError/);
@@ -61,4 +69,22 @@ test("deriveStatus: content-filter finish is an error", () => {
     status: "error",
     message: "finish: content-filter\nblocked",
   });
+});
+
+test("serviceUrlFromStatus reads the only URL", () => {
+  assert.equal(serviceUrlFromStatus("http://127.0.0.1:28894\n"), "http://127.0.0.1:28894");
+  assert.equal(serviceUrlFromStatus("not running"), undefined);
+});
+
+test("ensureServer fails fast for an unreachable custom URL", async () => {
+  process.env.FOREMAN_OPENCODE_URL = "http://127.0.0.1:1";
+  process.env.FOREMAN_NO_SPAWN = "1";
+  __resetTransportForTests();
+  try {
+    await assert.rejects(ensureServer(), /not reachable/);
+  } finally {
+    delete process.env.FOREMAN_OPENCODE_URL;
+    delete process.env.FOREMAN_NO_SPAWN;
+    __resetTransportForTests();
+  }
 });
