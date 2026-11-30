@@ -52,13 +52,8 @@ const messagesOf = async (id: string): Promise<Message[]> => {
   return r.data.reverse();
 };
 
-const deleteSession = async (id: string): Promise<void> => {
-  try {
-    await api<void>("DELETE", `/api/session/${id}`);
-  } catch (e: any) {
-    if (!/→ 404:/.test(String(e?.message))) throw e;
-  }
-};
+const oldestMessage = async (id: string): Promise<Message | undefined> =>
+  (await api<{ data: Message[] }>("GET", `/api/session/${id}/message?limit=1&order=asc`)).data[0];
 
 const modelBody = (model?: string) => {
   if (!model) return undefined;
@@ -68,7 +63,7 @@ const modelBody = (model?: string) => {
 
 /**
  * Reset a sticky slot: refuse if it is running or still owns an unfinished
- * worktree, then delete and recreate the same session id so the transcript is
+ * worktree, then clear the same session in place (revert to its first message) so the transcript is
  * empty. The id never changes, so a monitor can stay attached.
  */
 export async function resetStickySession(o: {
@@ -87,20 +82,34 @@ export async function resetStickySession(o: {
   const existing = await getSession(id).catch(() => undefined);
   if (existing?.metadata?.worktree || existing?.metadata?.branch)
     throw new Error(`sticky slot ${o.slot} has an unfinished task (${id}); call finish_task first`);
-  const t0 = Date.now();
-  await deleteSession(id);
-  const s = await createSession({
-    id,
-    title: PREFIX + o.title,
-    location: { directory: o.directory },
-    metadata: o.metadata,
-    permissions: permissions(o.readonly),
-    ...(o.model ? { model: modelBody(o.model) } : {}),
-    ...(o.agent ? { agent: o.agent } : {}),
-  });
-  const msgs = await messagesOf(id);
-  if (s.id !== id || s.time.created < t0 || msgs.length) throw new Error(`sticky reset failed for ${id}`);
-  return s;
+  const settings = { title: PREFIX + o.title, metadata: o.metadata, permissions: permissions(o.readonly) };
+  if (!existing) {
+    const s = await createSession({
+      id,
+      ...settings,
+      location: { directory: o.directory },
+      ...(o.model ? { model: modelBody(o.model) } : {}),
+      ...(o.agent ? { agent: o.agent } : {}),
+    });
+    if (s.id !== id || (await messagesOf(id)).length) throw new Error(`sticky reset failed for ${id}`);
+    return s;
+  }
+  // Clear in place (revert to the first message, files untouched) rather than delete + recreate:
+  // a TUI watching this id would otherwise open the recreated session in a new tab.
+  // Settings go first: move logs a location-switched message, and the revert sweeps it away too.
+  // ponytail: model/agent carry over from the last task when not given; pass them to change.
+  await api<void>("PATCH", `/api/session/${id}`, { body: settings });
+  if (o.model) await api<void>("POST", `/api/session/${id}/model`, { body: { model: modelBody(o.model) } });
+  if (o.agent) await api<void>("POST", `/api/session/${id}/agent`, { body: { agent: o.agent } });
+  if (resolve(existing.location.directory) !== resolve(o.directory))
+    await api<void>("POST", `/api/session/${id}/move`, { body: { directory: o.directory } });
+  const first = await oldestMessage(id);
+  if (first?.id) {
+    await api<void>("POST", `/api/session/${id}/revert/stage`, { body: { messageID: first.id, files: false } });
+    await api<void>("POST", `/api/session/${id}/revert/commit`);
+  }
+  if ((await messagesOf(id)).length) throw new Error(`sticky reset failed for ${id}`);
+  return getSession(id);
 }
 
 export async function statusOf(id: string): Promise<StatusResult & { directory: string }> {

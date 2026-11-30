@@ -6,6 +6,7 @@ import { join } from "node:path";
 export type TaskStatus = "running" | "done" | "needs_input" | "error";
 export type StatusResult = { status: TaskStatus; message?: string; question?: string };
 export type Message = {
+  id?: string;
   type: string;
   text?: string;
   content?: Array<{ type: string; text?: string; name?: string; state?: { status?: string; error?: unknown } }>;

@@ -25,7 +25,7 @@ const active = new Map<string, { type: string }>();
 const calls: Call[] = [];
 let server: ReturnType<typeof createServer>;
 let seq = 0;
-let ignoreDelete = false;
+let ignoreRevert = false;
 
 const json = (res: ServerResponse, status: number, body?: unknown) => {
   if (body === undefined) {
@@ -86,7 +86,7 @@ before(async () => {
       const sub = m[2] ?? "";
       if (sub === "" && req.method === "GET") return json(res, 200, { data: s });
       if (sub === "" && req.method === "DELETE") {
-        if (!ignoreDelete) sessions.delete(s.id);
+        sessions.delete(s.id);
         return json(res, 204);
       }
       if (sub === "" && req.method === "PATCH") {
@@ -94,19 +94,34 @@ before(async () => {
         return json(res, 200, { data: s });
       }
       if (sub === "prompt" && req.method === "POST") {
-        s.messages.push({ type: "user", text: body.text });
+        s.messages.push({ id: `msg_${++seq}`, type: "user", text: body.text });
+        return json(res, 204);
+      }
+      if (sub === "revert/stage") {
+        (s as any).staged = body.messageID;
+        return json(res, 200, { data: { messageID: body.messageID, files: [] } });
+      }
+      if (sub === "revert/commit") {
+        const i = s.messages.findIndex((x) => x.id === (s as any).staged);
+        if (!ignoreRevert && i >= 0) s.messages.splice(i);
+        delete (s as any).staged;
+        return json(res, 204);
+      }
+      if (sub === "model" || sub === "agent") {
+        Object.assign(s, body);
         return json(res, 204);
       }
       if (sub === "interrupt") return json(res, 204);
       if (sub === "move") {
         s.location = { directory: body.directory };
+        s.messages.push({ id: `msg_${++seq}`, type: "location-switched" });
         return json(res, 204);
       }
       if (sub === "diff") return json(res, 200, { data: [] });
       if (sub === "message" && req.method === "GET") {
         const data = [...s.messages];
         if (u.searchParams.get("order") === "desc") data.reverse();
-        return json(res, 200, { data });
+        return json(res, 200, { data: data.slice(0, Number(u.searchParams.get("limit") ?? data.length)) });
       }
     }
     json(res, 404, { error: `no route ${req.method} ${p}` });
@@ -227,22 +242,33 @@ test("task_details renders a structured tool error", async () => {
   assert.match(out, /tool: shell error Permission denied: shell/);
 });
 
-test("sticky start_task reuses one id and resets the transcript", async () => {
+test("sticky start_task reuses one id and clears the transcript in place", async () => {
   const d = dir();
   calls.length = 0;
   const first = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
-  const second = idOf(await startTask({ prompt: "two", directory: d, reuse: true }));
+  const second = idOf(await startTask({ prompt: "two", directory: d, reuse: true, readonly: false, model: "p/m", title: "t2" }));
 
   assert.equal(second, first);
   assert.equal(first, stickySessionId(d, "w"));
-  assert.equal(calls.filter((c) => c.method === "DELETE" && c.path === `/api/session/${first}`).length, 2);
-  assert.equal(
-    calls.filter((c) => c.method === "POST" && c.path === "/api/session" && c.body?.id === first).length,
-    2,
-  );
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 0, "must not delete: a watching TUI would lose the session");
+  assert.equal(calls.filter((c) => c.method === "POST" && c.path === "/api/session").length, 1);
+  const stage = calls.find((c) => c.path === `/api/session/${first}/revert/stage`);
+  assert.equal(stage?.body.files, false, "revert must not touch files");
   const s = sessions.get(first)!;
   assert.equal(s.messages.length, 1);
   assert.match(s.messages[0].text, /two/);
+  assert.equal(s.title, "[foreman] t2");
+  assert.deepEqual((s as any).model, { providerID: "p", id: "m" });
+});
+
+test("sticky reset sweeps the move event when the next task runs elsewhere", async () => {
+  const d = dir();
+  const id = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
+  sessions.get(id)!.location = { directory: dir() };
+  calls.length = 0;
+  await startTask({ prompt: "two", directory: d, reuse: true });
+  assert.ok(calls.some((c) => c.path === `/api/session/${id}/move`), "expected a move");
+  assert.deepEqual(sessions.get(id)!.messages.map((m) => m.type), ["user"]);
 });
 
 test("sticky start_task refuses a running slot", async () => {
@@ -269,14 +295,14 @@ test("sticky start_task refuses an unfinished worktree slot", async () => {
   assert.equal(calls.filter((c) => c.method === "DELETE").length, 0);
 });
 
-test("sticky reset fails loudly if the session was not recreated", async () => {
+test("sticky reset fails loudly if the transcript was not cleared", async () => {
   const d = dir();
   const id = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
-  ignoreDelete = true;
+  ignoreRevert = true;
   try {
     await assert.rejects(startTask({ prompt: "two", directory: d, reuse: true }), /reset failed/);
   } finally {
-    ignoreDelete = false;
+    ignoreRevert = false;
   }
   assert.equal(sessions.get(id)!.messages.length, 1);
 });
