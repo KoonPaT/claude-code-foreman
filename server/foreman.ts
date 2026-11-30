@@ -15,6 +15,7 @@ const tools = [
     title: str("short task title"), agent: str("opencode agent name"),
     worktree: { type: "boolean", description: "run in an isolated git worktree on a new branch" },
     readonly: { type: "boolean", description: "deny file edits; for review/analysis tasks" },
+    reuse: { type: "boolean", description: "reuse one fixed session id per repo (sticky mode); default from FOREMAN_STICKY" },
   }, ["prompt"])],
   ["task_status", "Get a task's status (running, done, needs_input, error) and latest reply", obj(tid, ["task_id"])],
   ["wait_task", "Block until any of the tasks leaves running, or timeout", obj({

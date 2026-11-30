@@ -33,6 +33,8 @@ test("mcp protocol", { timeout: 20000 }, async () => {
 
     const names = (await rpc("tools/list")).result.tools.map((t: any) => t.name);
     assert.deepEqual(names, ["list_models", "start_task", "task_status", "wait_task", "send_message", "list_tasks", "cancel_task", "task_details", "finish_task"]);
+    const start = (await rpc("tools/list")).result.tools.find((t: any) => t.name === "start_task");
+    assert.ok(start.inputSchema.properties.reuse);
 
     const call = await rpc("tools/call", { name: "task_status", arguments: { task_id: "ses_x" } });
     assert.equal(call.result.isError, true);

@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureServer, __resetTransportForTests } from "../server/opencode.ts";
-import { startTask, statusOf, sendMessage, listTasks, permissions, taskDetails } from "../server/tasks.ts";
+import { startTask, statusOf, sendMessage, listTasks, permissions, taskDetails, stickySessionId } from "../server/tasks.ts";
 
 type Session = {
   id: string;
@@ -25,6 +25,7 @@ const active = new Map<string, { type: string }>();
 const calls: Call[] = [];
 let server: ReturnType<typeof createServer>;
 let seq = 0;
+let ignoreDelete = false;
 
 const json = (res: ServerResponse, status: number, body?: unknown) => {
   if (body === undefined) {
@@ -85,7 +86,7 @@ before(async () => {
       const sub = m[2] ?? "";
       if (sub === "" && req.method === "GET") return json(res, 200, { data: s });
       if (sub === "" && req.method === "DELETE") {
-        sessions.delete(s.id);
+        if (!ignoreDelete) sessions.delete(s.id);
         return json(res, 204);
       }
       if (sub === "" && req.method === "PATCH") {
@@ -224,4 +225,58 @@ test("task_details renders a structured tool error", async () => {
 
   const out = await taskDetails({ task_id: id });
   assert.match(out, /tool: shell error Permission denied: shell/);
+});
+
+test("sticky start_task reuses one id and resets the transcript", async () => {
+  const d = dir();
+  calls.length = 0;
+  const first = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
+  const second = idOf(await startTask({ prompt: "two", directory: d, reuse: true }));
+
+  assert.equal(second, first);
+  assert.equal(first, stickySessionId(d, "w"));
+  assert.equal(calls.filter((c) => c.method === "DELETE" && c.path === `/api/session/${first}`).length, 2);
+  assert.equal(
+    calls.filter((c) => c.method === "POST" && c.path === "/api/session" && c.body?.id === first).length,
+    2,
+  );
+  const s = sessions.get(first)!;
+  assert.equal(s.messages.length, 1);
+  assert.match(s.messages[0].text, /two/);
+});
+
+test("sticky start_task refuses a running slot", async () => {
+  const d = dir();
+  const id = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
+  active.set(id, { type: "running" });
+  calls.length = 0;
+  try {
+    await assert.rejects(startTask({ prompt: "two", directory: d, reuse: true }), /still running/);
+  } finally {
+    active.delete(id);
+  }
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 0);
+});
+
+test("sticky start_task refuses an unfinished worktree slot", async () => {
+  const d = dir();
+  const id = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
+  const s = sessions.get(id)!;
+  s.metadata = { ...s.metadata, worktree: "C:\\wt", branch: "foreman/x", base: "main" };
+  calls.length = 0;
+
+  await assert.rejects(startTask({ prompt: "two", directory: d, reuse: true }), /finish_task/);
+  assert.equal(calls.filter((c) => c.method === "DELETE").length, 0);
+});
+
+test("sticky reset fails loudly if the session was not recreated", async () => {
+  const d = dir();
+  const id = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
+  ignoreDelete = true;
+  try {
+    await assert.rejects(startTask({ prompt: "two", directory: d, reuse: true }), /reset failed/);
+  } finally {
+    ignoreDelete = false;
+  }
+  assert.equal(sessions.get(id)!.messages.length, 1);
 });

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { api, baseUrl, deriveStatus, parseModel } from "./opencode.ts";
-import { createWorktree, discardWorktree, mergeWorktree } from "./git.ts";
+import { createWorktree, discardWorktree, mergeWorktree, repoRoot } from "./git.ts";
 import type { WorktreeInfo } from "./git.ts";
 import type { Message, StatusResult } from "./opencode.ts";
 
@@ -66,6 +66,43 @@ const modelBody = (model?: string) => {
   return { providerID, id: modelID };
 };
 
+/**
+ * Reset a sticky slot: refuse if it is running or still owns an unfinished
+ * worktree, then delete and recreate the same session id so the transcript is
+ * empty. The id never changes, so a monitor can stay attached.
+ */
+export async function resetStickySession(o: {
+  repo: string;
+  slot: "w" | "r";
+  directory: string;
+  title: string;
+  metadata: Record<string, unknown>;
+  model?: string;
+  agent?: string;
+  readonly?: boolean;
+}): Promise<SessionInfo> {
+  const id = stickySessionId(o.repo, o.slot);
+  if ((await activeIds()).has(id))
+    throw new Error(`sticky session ${id} is still running; wait for it or dispatch with reuse:false`);
+  const existing = await getSession(id).catch(() => undefined);
+  if (existing?.metadata?.worktree || existing?.metadata?.branch)
+    throw new Error(`sticky slot ${o.slot} has an unfinished task (${id}); call finish_task first`);
+  const t0 = Date.now();
+  await deleteSession(id);
+  const s = await createSession({
+    id,
+    title: PREFIX + o.title,
+    location: { directory: o.directory },
+    metadata: o.metadata,
+    permissions: permissions(o.readonly),
+    ...(o.model ? { model: modelBody(o.model) } : {}),
+    ...(o.agent ? { agent: o.agent } : {}),
+  });
+  const msgs = await messagesOf(id);
+  if (s.id !== id || s.time.created < t0 || msgs.length) throw new Error(`sticky reset failed for ${id}`);
+  return s;
+}
+
 export async function statusOf(id: string): Promise<StatusResult & { directory: string }> {
   const s = await getSession(id);
   const active = await activeIds();
@@ -102,21 +139,36 @@ export async function startTask(a: {
   agent?: string;
   worktree?: boolean;
   readonly?: boolean;
+  reuse?: boolean;
 }): Promise<string> {
   if (a.model) parseModel(a.model);
   if (a.readonly && a.worktree) throw new Error("readonly tasks cannot use a worktree");
+  const reuse = a.reuse ?? process.env.FOREMAN_STICKY === "1";
+  const repo = repoRoot(a.directory ?? process.cwd());
+  const slot = a.readonly ? "r" : "w";
   const title = a.title ?? a.prompt.slice(0, 50);
   const wt = a.worktree ? createWorktree(a.directory ?? process.cwd(), title) : undefined;
   try {
     const directory = wt?.worktree ?? a.directory ?? process.cwd();
-    const s = await createSession({
-      title: PREFIX + title,
-      location: { directory },
-      metadata: { foreman: true, ...wt },
-      permissions: permissions(a.readonly),
-      ...(a.model ? { model: modelBody(a.model) } : {}),
-      ...(a.agent ? { agent: a.agent } : {}),
-    });
+    const s = reuse
+      ? await resetStickySession({
+          repo,
+          slot,
+          directory,
+          title,
+          metadata: { foreman: true, sticky: true, slot, ...wt, repo },
+          model: a.model,
+          agent: a.agent,
+          readonly: a.readonly,
+        })
+      : await createSession({
+          title: PREFIX + title,
+          location: { directory },
+          metadata: { foreman: true, ...wt },
+          permissions: permissions(a.readonly),
+          ...(a.model ? { model: modelBody(a.model) } : {}),
+          ...(a.agent ? { agent: a.agent } : {}),
+        });
     await api<void>("POST", `/api/session/${s.id}/prompt`, { body: { text: `${PREAMBLE}\n\n${a.prompt}` } });
     const out = [`task_id: ${s.id}`];
     if (wt) out.push(`branch: ${wt.branch}`, `base: ${wt.base}`, `worktree: ${wt.worktree}`);
@@ -199,14 +251,26 @@ export async function taskDetails(a: { task_id: string }): Promise<string> {
   return out.join("\n\n").slice(0, 20000);
 }
 
+const cleanupSticky = async (id: string, metadata: Record<string, any>) => {
+  if (!metadata.sticky) return;
+  const { worktree: _worktree, branch: _branch, base: _base, ...rest } = metadata;
+  await api<void>("PATCH", `/api/session/${id}`, { body: { metadata: rest } }).catch(() => {});
+  if (metadata.repo) {
+    await api<void>("POST", `/api/session/${id}/move`, { body: { directory: metadata.repo } }).catch(() => {});
+  }
+};
+
 export async function finishTask(a: { task_id: string; action: "merge" | "discard" }): Promise<string> {
   const { metadata } = await getSession(a.task_id);
   if (!metadata?.worktree) throw new Error("task has no worktree");
   if ((await statusOf(a.task_id)).status === "running") throw new Error("task is still running");
   const info = metadata as WorktreeInfo;
-  if (a.action === "merge") return mergeWorktree(info);
-  if (a.action === "discard") return discardWorktree(info);
-  throw new Error(`action must be merge or discard`);
+  let out: string;
+  if (a.action === "merge") out = mergeWorktree(info);
+  else if (a.action === "discard") out = discardWorktree(info);
+  else throw new Error(`action must be merge or discard`);
+  await cleanupSticky(a.task_id, metadata);
+  return out;
 }
 
 export const handlers: Record<string, (args: any) => Promise<string>> = {
