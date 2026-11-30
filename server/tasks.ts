@@ -1,4 +1,5 @@
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 import { api, baseUrl, deriveStatus, parseModel } from "./opencode.ts";
 import { createWorktree, discardWorktree, mergeWorktree } from "./git.ts";
 import type { WorktreeInfo } from "./git.ts";
@@ -9,6 +10,12 @@ const PREAMBLE =
   "You are a worker dispatched by a foreman (another AI) who cannot see your screen. Work autonomously to finish the task. If you are blocked by something genuinely unclear, stop and end your reply with a single line starting with `QUESTION:` followed by your question. If a command or tool is denied, do not retry it; mention it in your final reply. When you finish, reply with a concise summary: what you changed, files touched, how you verified it, and anything left undone. When working in a git worktree, commit your work before replying.";
 
 const bashDeny = ["*git*push*", "*npm*publish*", "*sudo *", "*rm -rf /*", "*rm -rf ~*", "*rm -rf ..*", "*Remove-Item*-Recurse*"];
+
+/** One stable opencode session id per repo and slot: w = write, r = review. */
+export function stickySessionId(repoKey: string, slot: "w" | "r"): string {
+  const hash = createHash("sha1").update(repoKey).digest("hex").slice(0, 16);
+  return `ses_foreman${hash}${slot}`;
+}
 
 export type PermissionRule = { action: string; resource: string; effect: "allow" | "deny" };
 

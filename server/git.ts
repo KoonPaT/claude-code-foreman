@@ -1,8 +1,17 @@
 import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 export type WorktreeInfo = { repo: string; branch: string; worktree: string; base: string };
+
+/** The main repo root for any directory inside it, including a linked worktree. */
+export function repoRoot(dir: string): string {
+  try {
+    return dirname(resolve(dir, git(dir, "rev-parse", "--git-common-dir")));
+  } catch {
+    return resolve(dir);
+  }
+}
 
 const run = (cwd: string, ...args: string[]) =>
   execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });

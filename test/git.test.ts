@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { createWorktree, discardWorktree, mergeWorktree } from "../server/git.ts";
+import { basename, dirname, join, resolve } from "node:path";
+import { createWorktree, discardWorktree, mergeWorktree, repoRoot } from "../server/git.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 
@@ -145,4 +145,20 @@ test("discardWorktree removes branch and dir", () => {
 test("createWorktree rejects a non-repo", () => {
   const dir = mkdtempSync(join(tmpdir(), "foreman-nogit-"));
   assert.throws(() => createWorktree(dir, "x"), /not a git repository/);
+});
+
+test("repoRoot normalizes a linked worktree to the main repo", () => {
+  const r = resolve(repo());
+  const w = createWorktree(r, "root");
+  try {
+    assert.equal(repoRoot(w.worktree), r);
+    assert.equal(repoRoot(r), r);
+  } finally {
+    discardWorktree(w);
+  }
+});
+
+test("repoRoot falls back to the resolved directory outside git", () => {
+  const dir = mkdtempSync(join(tmpdir(), "foreman-nogit-"));
+  assert.equal(repoRoot(dir), resolve(dir));
 });
