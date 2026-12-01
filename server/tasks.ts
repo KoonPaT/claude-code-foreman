@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { api, baseUrl, deriveStatus, parseModel } from "./opencode.ts";
@@ -80,7 +81,10 @@ export async function resetStickySession(o: {
   if ((await activeIds()).has(id))
     throw new Error(`sticky session ${id} is still running; wait for it or dispatch with reuse:false`);
   const existing = await getSession(id).catch(() => undefined);
-  if (existing?.metadata?.worktree || existing?.metadata?.branch)
+  // A slot whose worktree folder is gone was already merged or discarded and only kept stale metadata
+  // (finish_task's cleanup did not stick), so it is taken over instead of being refused forever.
+  const wt = existing?.metadata?.worktree;
+  if ((wt || existing?.metadata?.branch) && (!wt || existsSync(wt)))
     throw new Error(`sticky slot ${o.slot} has an unfinished task (${id}); call finish_task first`);
   const settings = { title: PREFIX + o.title, metadata: o.metadata, permissions: permissions(o.readonly) };
   if (!existing) {
@@ -263,9 +267,14 @@ export async function taskDetails(a: { task_id: string }): Promise<string> {
 const cleanupSticky = async (id: string, metadata: Record<string, any>) => {
   if (!metadata.sticky) return;
   const { worktree: _worktree, branch: _branch, base: _base, ...rest } = metadata;
-  await api<void>("PATCH", `/api/session/${id}`, { body: { metadata: rest } }).catch(() => {});
   if (metadata.repo) {
     await api<void>("POST", `/api/session/${id}/move`, { body: { directory: metadata.repo } }).catch(() => {});
+  }
+  // Clear the worktree keys last and check they are gone: a slot that keeps them refuses the next task.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    await api<void>("PATCH", `/api/session/${id}`, { body: { metadata: rest } }).catch(() => {});
+    const now = await getSession(id).catch(() => undefined);
+    if (!now?.metadata?.worktree && !now?.metadata?.branch) return;
   }
 };
 
