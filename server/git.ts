@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -60,6 +61,19 @@ export function createWorktree(repoDir: string, title: string): WorktreeInfo {
   const base = git(repo, "rev-parse", "--abbrev-ref", "HEAD");
   git(repo, "worktree", "add", "-q", "-b", branch, worktree);
   return { repo, branch, worktree, base };
+}
+
+/** Is this path still a registered worktree of repo? A folder merge/discard left behind (in use) after prune is not.
+ *  Outside a git repo, falls back to whether the folder exists. */
+export function hasWorktree(repo: string, worktree: string): boolean {
+  const norm = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+  try {
+    return lines(run(repo, "worktree", "list", "--porcelain")).some(
+      (l) => l.startsWith("worktree ") && norm(l.slice(9)) === norm(worktree),
+    );
+  } catch {
+    return existsSync(worktree);
+  }
 }
 
 const mergeInProgress = (repo: string) => {

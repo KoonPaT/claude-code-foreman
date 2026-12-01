@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { createWorktree, discardWorktree, mergeWorktree, repoRoot } from "../server/git.ts";
+import { createWorktree, discardWorktree, hasWorktree, mergeWorktree, repoRoot } from "../server/git.ts";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8" }).trim();
 
@@ -43,6 +43,16 @@ test("mergeWorktree merges a committed branch and cleans up", () => {
   assert.ok(existsSync(join(r, "b.txt")));
   assert.equal(git(r, "branch", "--list", w.branch), "");
   assert.ok(!existsSync(w.worktree));
+});
+
+test("hasWorktree tracks git's worktree list, not just the folder", () => {
+  const r = repo();
+  const w = createWorktree(r, "probe");
+  assert.ok(hasWorktree(r, w.worktree));
+  const stray = mkdtempSync(join(tmpdir(), "foreman-stray-"));
+  assert.ok(!hasWorktree(r, stray)); // a leftover folder git no longer lists
+  discardWorktree(w);
+  assert.ok(!hasWorktree(r, w.worktree));
 });
 
 test("mergeWorktree refuses uncommitted changes", () => {
