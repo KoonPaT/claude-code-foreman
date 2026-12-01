@@ -288,11 +288,22 @@ test("sticky start_task refuses an unfinished worktree slot", async () => {
   const d = dir();
   const id = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
   const s = sessions.get(id)!;
-  s.metadata = { ...s.metadata, worktree: "C:\\wt", branch: "foreman/x", base: "main" };
+  s.metadata = { ...s.metadata, worktree: dir(), branch: "foreman/x", base: "main" };
   calls.length = 0;
 
   await assert.rejects(startTask({ prompt: "two", directory: d, reuse: true }), /finish_task/);
   assert.equal(calls.filter((c) => c.method === "DELETE").length, 0);
+});
+
+test("sticky start_task takes over a slot whose worktree folder is gone", async () => {
+  const d = dir();
+  const id = idOf(await startTask({ prompt: "one", directory: d, reuse: true }));
+  const s = sessions.get(id)!;
+  s.metadata = { ...s.metadata, worktree: join(tmpdir(), `foreman-gone-${Date.now()}`), branch: "foreman/x", base: "main" };
+
+  assert.equal(idOf(await startTask({ prompt: "two", directory: d, reuse: true })), id);
+  assert.equal(sessions.get(id)!.metadata?.worktree, undefined);
+  assert.match(sessions.get(id)!.messages[0].text, /two/);
 });
 
 test("sticky reset fails loudly if the transcript was not cleared", async () => {

@@ -1,7 +1,7 @@
 import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { api, baseUrl, deriveStatus, parseModel } from "./opencode.ts";
-import { createWorktree, discardWorktree, mergeWorktree, repoRoot } from "./git.ts";
+import { createWorktree, discardWorktree, hasWorktree, mergeWorktree, repoRoot } from "./git.ts";
 import type { WorktreeInfo } from "./git.ts";
 import type { Message, StatusResult } from "./opencode.ts";
 
@@ -80,7 +80,10 @@ export async function resetStickySession(o: {
   if ((await activeIds()).has(id))
     throw new Error(`sticky session ${id} is still running; wait for it or dispatch with reuse:false`);
   const existing = await getSession(id).catch(() => undefined);
-  if (existing?.metadata?.worktree || existing?.metadata?.branch)
+  // A slot whose worktree git no longer lists was already merged or discarded and only kept stale metadata
+  // (finish_task's cleanup did not stick), so it is taken over instead of being refused forever.
+  const wt = existing?.metadata?.worktree;
+  if ((wt || existing?.metadata?.branch) && (!wt || hasWorktree(existing?.metadata?.repo ?? o.repo, wt)))
     throw new Error(`sticky slot ${o.slot} has an unfinished task (${id}); call finish_task first`);
   const settings = { title: PREFIX + o.title, metadata: o.metadata, permissions: permissions(o.readonly) };
   if (!existing) {
@@ -263,10 +266,11 @@ export async function taskDetails(a: { task_id: string }): Promise<string> {
 const cleanupSticky = async (id: string, metadata: Record<string, any>) => {
   if (!metadata.sticky) return;
   const { worktree: _worktree, branch: _branch, base: _base, ...rest } = metadata;
-  await api<void>("PATCH", `/api/session/${id}`, { body: { metadata: rest } }).catch(() => {});
   if (metadata.repo) {
     await api<void>("POST", `/api/session/${id}/move`, { body: { directory: metadata.repo } }).catch(() => {});
   }
+  // Clear the worktree keys after the move; if they still stick, resetStickySession takes the slot over.
+  await api<void>("PATCH", `/api/session/${id}`, { body: { metadata: rest } }).catch(() => {});
 };
 
 export async function finishTask(a: { task_id: string; action: "merge" | "discard" }): Promise<string> {
