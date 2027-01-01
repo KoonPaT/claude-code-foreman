@@ -11,6 +11,9 @@ const PREAMBLE =
 
 const bashDeny = ["*git*push*", "*npm*publish*", "*sudo *", "*rm -rf /*", "*rm -rf ~*", "*rm -rf ..*", "*Remove-Item*-Recurse*"];
 
+// Ways a worker could drive other opencode sessions, including the user's own.
+const sessionDeny = ["opencode_api", "opencode_session_create", "opencode_session_prompt", "opencode_session_interrupt"];
+
 /** One stable opencode session id per repo and slot: w = write, r = review. */
 export function stickySessionId(repoKey: string, slot: "w" | "r"): string {
   const hash = createHash("sha1").update(repoKey).digest("hex").slice(0, 16);
@@ -24,6 +27,8 @@ export function permissions(readonly = false): PermissionRule[] {
     { action: "*", resource: "*", effect: "allow" },
     { action: "question", resource: "*", effect: "deny" },
     { action: "external_directory", resource: "*", effect: "deny" },
+    // Guards against accidents, not a sandbox: shell can still run `opencode api`.
+    ...sessionDeny.map((action) => ({ action, resource: "*", effect: "deny" as const })),
     ...bashDeny.map((resource) => ({ action: "shell", resource, effect: "deny" as const })),
   ];
   if (readonly) rules.push({ action: "edit", resource: "*", effect: "deny" });

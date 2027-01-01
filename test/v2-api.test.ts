@@ -229,6 +229,15 @@ test("permissions deny dangerous shell commands and edits when readonly", () => 
   assert.ok(!permissions(false).some((x) => x.action === "edit"));
 });
 
+test("permissions keep workers away from other opencode sessions", () => {
+  for (const readonly of [false, true]) {
+    const r = permissions(readonly);
+    const allow = r.findIndex((x) => x.action === "*" && x.effect === "allow");
+    for (const action of ["opencode_api", "opencode_session_create", "opencode_session_prompt", "opencode_session_interrupt"])
+      assert.ok(r.findIndex((x) => x.action === action && x.resource === "*" && x.effect === "deny") > allow, action);
+  }
+});
+
 test("task_details renders a structured tool error", async () => {
   const d = dir();
   const id = idOf(await startTask({ prompt: "go", directory: d }));
